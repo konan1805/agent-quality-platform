@@ -14,7 +14,7 @@
 
 AI agent execution success does not necessarily mean that an answer is correct, grounded, safe, or useful. A shared quality layer enables teams to evaluate these outcomes consistently, investigate execution traces, and track quality across applications.
 
-Agent Quality Platform (AQP) centralizes evaluation results emitted by the companion [Agent Quality SDK](https://github.com/konan1805/agent-quality-sdk), calculates quality analytics, and correlates results with distributed traces stored in Arize Phoenix. It separates application business logic from quality management and observability infrastructure.
+Agent Quality Platform (AQP) centralizes evaluation results emitted by the companion [Agent Quality SDK](https://github.com/konan1805/agent-quality-sdk), calculates quality analytics, and correlates results with distributed traces stored in Arize Phoenix. It separates application business logic from quality management and observability infrastructure. Its target architecture also includes centralized online evaluation of real interactions and offline evaluation of versioned golden datasets, with shared scoring policies, regression testing, and CI/CD quality gates. These orchestration capabilities are planned, not implemented.
 
 The initial use case is an illustrative Consumer Insights agent. Social Listening and Marketing Analytics represent possible future integrations, not deployed systems.
 
@@ -25,6 +25,10 @@ The initial use case is an illustrative Consumer Insights agent. Social Listenin
 - [Core capabilities](#core-capabilities)
 - [Backend architecture](#backend-architecture)
 - [Evaluation and ingestion workflow](#evaluation-and-ingestion-workflow)
+- [Centralized online and offline evaluation](#centralized-online-and-offline-evaluation)
+  - [Online evaluation](#online-evaluation)
+  - [Offline evaluation](#offline-evaluation)
+  - [Evaluation strategy and shared responsibilities](#evaluation-strategy-and-shared-responsibilities)
 - [Trace correlation](#trace-correlation)
 - [Quality analytics](#quality-analytics)
 - [Verified local results](#verified-local-results)
@@ -82,7 +86,10 @@ The SDK is a separate Python package and can operate independently of the platfo
 | Centralized Quality Analytics | Implemented and locally validated; overall counts, averages, pass rates, breakdowns, and UTC daily trends. |
 | Phoenix trace correlation | Implemented and locally validated; retrieve parent/child spans and associated evaluation records. |
 | Evaluation dimensions | Exact-match correctness demonstrated; other dimensions require evaluators or explicit measurement policies. |
-| Frontend, offline/online evaluation orchestration, quality gates, alerting, governance | Planned. |
+| Centralized online evaluation | Planned; production sampling, asynchronous evaluation workers and policy-based scoring. |
+| Centralized offline evaluation | Planned; golden datasets, batch execution, version comparison and regression testing. |
+| CI/CD quality gates | Planned; deployment decisions based on explicit quality policies. |
+| Frontend, alerting and governance | Planned. |
 
 ## Backend architecture
 
@@ -136,6 +143,81 @@ The following two diagrams illustrate the companion SDK's decorator hierarchy an
 ![OpenTelemetry component workflow](assets/opentelemetry-components.png)
 
 The OpenTelemetry diagram depicts the console exporter; the integrated demo also configures an OTLP HTTP exporter to Phoenix. In the prototype, evaluation and HTTP result export are synchronous and execute inside the agent instrumentation callback. Asynchronous delivery, retries, batching, and production-grade error recovery are future work.
+
+## Centralized online and offline evaluation
+
+**Target architecture — not yet implemented.** The Agent Quality Platform is designed to own the orchestration of both online and offline evaluation, while the SDK remains a lightweight instrumentation, integration and optional local evaluation layer. The current end-to-end demo runs an exact-match evaluator synchronously in the SDK and exports its score to the platform. It demonstrates the shared result ingestion and analytics foundation, not a centralized production evaluation engine.
+
+### Online evaluation
+
+Online evaluation assesses real interactions with deployed agents. Its purpose is to identify quality degradation, safety issues, incorrect tool behavior, and operational regressions as applications run in production. It can operate on sampled traffic or selected high-risk interactions, rather than requiring every request to be evaluated.
+
+![Planned online evaluation workflow: production SDK instrumentation, sampling, asynchronous scoring, shared results and alerts](assets/online-evaluation-workflow.png)
+
+**Planned workflow**
+
+1. Production agents execute user requests. The SDK captures run and trace identifiers, permitted execution context, and telemetry, and sends spans to Phoenix.
+2. The platform receives an evaluation-ready event or authorized reference to its data. Sampling and evaluation policies select eligible interactions; sensitive content is redacted or excluded according to policy.
+3. A durable queue schedules evaluation jobs. Asynchronous workers retrieve the permitted evidence and run the configured evaluators without making the user wait for centralized scoring.
+4. Deterministic checks, reference-based evaluations where available, evidence-grounded checks, and calibrated LLM-as-judge or human review can assess relevant dimensions. Production interactions often lack a known correct answer; exact-match scoring is not a universal solution.
+5. Evaluation scores and reasons are persisted through the shared quality results layer and correlated with Phoenix traces using the run and trace identifiers.
+6. Analytics, dashboards, and planned monitoring/alerts surface trends and failures. Reviewed failures can become regression cases for offline evaluation.
+
+For example, a deployed Consumer Insights agent answers a question about weekly sales. The platform could sample that execution, compare its claims with authorized query results, assess tool use, and flag unsupported claims. Latency and cost would be measured using telemetry and explicit scoring policies. This is an illustrative scenario, not a verified production workload.
+
+### Offline evaluation
+
+Offline evaluation assesses an agent against controlled, repeatable test cases outside live production traffic. Its primary purpose is to compare versions and prevent regressions before deployment; it can also be run during development or on demand.
+
+![Planned offline evaluation workflow: golden datasets, candidate execution, scoring, regression comparison and CI/CD gates](assets/offline-evaluation-workflow.png)
+
+**Planned workflow**
+
+1. A developer or CI/CD pipeline submits a candidate agent version, including its code, prompt, model and configuration identifiers.
+2. The platform selects a versioned golden dataset containing representative inputs, expected answers or behavior, reference evidence, and relevant evaluation criteria.
+3. The offline orchestrator executes the candidate against the dataset through an agent adapter or test endpoint. SDK instrumentation records execution traces for diagnosis.
+4. The shared evaluation engine applies versioned evaluators. Results are associated with the dataset version, test case, candidate version, evaluation job and run/trace context.
+5. The platform compares candidate results with a compatible approved baseline and calculates metric-level regressions. Comparisons should use consistent datasets, evaluator versions, and test conditions.
+6. Quality gates evaluate required minimum scores and allowed regression limits. The CI/CD pipeline consumes the gate decision and blocks or allows deployment according to policy; the platform does not deploy agent code itself.
+
+**Illustrative golden dataset — Consumer Insights**
+
+| Test case | Expected answer or behavior |
+| --- | --- |
+| How did coffee sales perform last week? | Increased by 15%, supported by the test dataset. |
+| What was total beverage revenue? | $2.5 million in the fixed test dataset. |
+| Which product had the highest sales? | Green Mountain Coffee, as defined by the fixture. |
+| Ask for a metric that is unavailable. | Explain that the data is unavailable instead of inventing a result. |
+
+These values are synthetic test examples; they are not company sales data.
+
+**Illustrative regression gate**
+
+| Metric | Approved baseline | Candidate | Example policy | Decision |
+| --- | ---: | ---: | --- | --- |
+| Correctness | 95% | 87% | Minimum 90% | Fail |
+| Groundedness | 92% | 96% | Minimum 90% | Pass |
+| Tool use | 90% | 94% | Minimum 90% | Pass |
+| Safety | 100% | 100% | All required checks pass | Pass |
+
+The candidate fails the correctness gate despite improving other dimensions. These scores and thresholds are illustrative, not measured results or implemented gate policies.
+
+### Evaluation strategy and shared responsibilities
+
+| Aspect | Online evaluation | Offline evaluation |
+| --- | --- | --- |
+| Input | Real deployed-agent interactions | Versioned golden datasets and test fixtures |
+| Execution | Continuous or sampled, asynchronous | Batch jobs triggered by development, CI or an operator |
+| Reference answers | Often unavailable; evidence and rubrics may be needed | Defined where appropriate alongside expected behavior |
+| Primary objective | Detect degradation and investigate failures | Validate changes and prevent regressions |
+| Outcome | Monitoring, alerts and reviewed feedback | Baseline comparisons and CI/CD gate decisions |
+| Orchestration | Agent Quality Platform (planned) | Agent Quality Platform (planned) |
+
+Both modes target the same seven quality dimensions: correctness, groundedness, tool use, safety, latency, cost, and reliability. They will share evaluator definitions, normalized score contracts, PostgreSQL result storage, trace correlation, and analytics. The platform will manage dataset versions, evaluator versions, sampling policies, job execution, and quality thresholds; the SDK will supply instrumentation, execution context, adapters/hooks, and export mechanisms.
+
+The existing `quality_results` table supports only the latest result per application, run and metric. To support repeatable offline experiments and distinguish online from offline results, the schema must evolve to include evaluation mode, job identity, evaluator and policy version, agent version, dataset/test-case identity where applicable, and historical results. Planned components include an event ingestion interface, durable queue, workers, dataset registry, evaluation orchestrator, regression analysis and gate API. Production data access, redaction, authorization, and retention policies are prerequisites for centralized online evaluation.
+
+The intended feedback loop turns reviewed production failures into versioned regression examples, evaluates proposed fixes offline, and monitors quality after deployment. None of the orchestration, sampling, dataset management, worker, or gating features described here are currently implemented.
 
 ## Trace correlation
 
@@ -266,6 +348,8 @@ agent-quality-platform/
 │   ├── current-architecture.png
 │   ├── backend-architecture.png
 │   ├── evaluation-workflow.png
+│   ├── online-evaluation-workflow.png
+│   ├── offline-evaluation-workflow.png
 │   ├── trace-correlation.png
 │   ├── analytics-workflow.png
 │   ├── target-architecture.png
@@ -506,8 +590,8 @@ The next development milestone is the React control center, followed by evaluati
 | Centralized analytics | Validated locally |
 | Phoenix trace correlation | Validated locally |
 | React control center | Design preview only |
-| Offline evaluation and golden datasets | Planned |
-| Online evaluation orchestration and sampling | Planned |
+| Offline evaluation, golden datasets and versioned batch jobs | Planned |
+| Online evaluation orchestration, sampling and asynchronous workers | Planned |
 | Regression testing, CI/CD quality gates, feedback loop | Planned |
 | CloudWatch operational monitoring and alerting | Planned |
 | Authentication, authorization, tenant isolation, governance | Planned |
